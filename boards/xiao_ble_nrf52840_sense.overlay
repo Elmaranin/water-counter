@@ -1,0 +1,31 @@
+#include <zephyr/dt-bindings/gpio/gpio.h>
+
+&code_partition {
+	reg = <0x27000 0xbb000>;
+};
+
+&xiao_spi {
+	cs-gpios = <&xiao_d 0 GPIO_ACTIVE_LOW>;
+};
+
+/ {
+	epaper_bus: epaper-bus {
+		compatible = "zephyr,mipi-dbi-spi";
+		spi-dev = <&xiao_spi>;
+		dc-gpios = <&xiao_d 1 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&xiao_d 2 GPIO_ACTIVE_LOW>;
+		write-only;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		panel: display@0 {
+			compatible = "solomon,ssd1680";
+			reg = <0>;
+			mipi-max-frequency = <2000000>;
+			mipi-mode = "MIPI_DBI_MODE_SPI_4WIRE";
+			width = <122>;
+			height = <250>;
+			busy-gpios = <&xiao_d 3 (GPIO_ACTIVE_HIGH | GPIO_PULL_UP)>;
+		};
+	};
+};

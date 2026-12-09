@@ -1,0 +1,6 @@
+mainmenu "Water meter"
+
+config ARM_ON_ENTER_CPU_IDLE_HOOK
+	default y
+
+source "Kconfig.zephyr"

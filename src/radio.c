@@ -1,0 +1,400 @@
+#include <zephyr/drivers/gpio.h>
+#include <zephyr/kernel.h>
+#include <zephyr/sys/byteorder.h>
+#include <zboss_api.h>
+#include <zb_nrf_platform.h>
+#include <zigbee/zigbee_app_utils.h>
+#include "meter.h"
+
+#define COLD_EP 1
+#define HOT_EP 2
+#define DEVICE_EP 3
+#define DEVICE_CLUSTER 0xfc11
+#define WATER_CLUSTER 0xfc10
+#define READ ZB_ZCL_ATTR_ACCESS_READ_ONLY
+#define REPORT (READ | ZB_ZCL_ATTR_ACCESS_REPORTING)
+#define SERVER ZB_ZCL_CLUSTER_SERVER_ROLE
+#define CLIENT ZB_ZCL_CLUSTER_CLIENT_ROLE
+#define ATTR(id, type, access, ptr) {id, type, access, ZB_ZCL_NON_MANUFACTURER_SPECIFIC, ptr}
+
+static uint8_t version = ZB_ZCL_VERSION, power = 3;
+static uint8_t manufacturer[] = "\x03" "DIY";
+static uint8_t model[] = "\x0e" "XIAO-WaterDual";
+ZB_ZCL_START_DECLARE_ATTRIB_LIST(basic_attrs)
+	ZB_ZCL_SET_ATTR_DESC(ZB_ZCL_ATTR_BASIC_ZCL_VERSION_ID, &version)
+	ZB_ZCL_SET_ATTR_DESC(ZB_ZCL_ATTR_BASIC_MANUFACTURER_NAME_ID, manufacturer)
+	ZB_ZCL_SET_ATTR_DESC(ZB_ZCL_ATTR_BASIC_MODEL_IDENTIFIER_ID, model)
+	ZB_ZCL_SET_ATTR_DESC(ZB_ZCL_ATTR_BASIC_POWER_SOURCE_ID, &power)
+ZB_ZCL_FINISH_DECLARE_ATTRIB_LIST;
+
+static uint8_t battery = 0xff;
+ZB_ZCL_START_DECLARE_ATTRIB_LIST(power_attrs)
+	ATTR(0x20, ZB_ZCL_ATTR_TYPE_U8, REPORT, &battery),
+ZB_ZCL_FINISH_DECLARE_ATTRIB_LIST;
+
+static zb_uint48_t totals[METER_COUNT] = {
+	[COLD] = {.low = UINT32_MAX, .high = UINT16_MAX},
+	[HOT] = {.low = UINT32_MAX, .high = UINT16_MAX},
+};
+static uint8_t unit = 1, format = 0x43, device_type = 2, status;
+static zb_uint24_t multiplier = {.low = 1}, divisor = {.low = 1000};
+#define METER_ATTRS(name, channel) \
+	ZB_ZCL_START_DECLARE_ATTRIB_LIST(name) \
+	ATTR(0, ZB_ZCL_ATTR_TYPE_U48, REPORT, &totals[channel]), \
+	ZB_ZCL_SET_ATTR_DESC(ZB_ZCL_ATTR_METERING_STATUS_ID, &status) \
+	ZB_ZCL_SET_ATTR_DESC(ZB_ZCL_ATTR_METERING_UNIT_OF_MEASURE_ID, &unit) \
+	ZB_ZCL_SET_ATTR_DESC(ZB_ZCL_ATTR_METERING_MULTIPLIER_ID, &multiplier) \
+	ZB_ZCL_SET_ATTR_DESC(ZB_ZCL_ATTR_METERING_DIVISOR_ID, &divisor) \
+	ZB_ZCL_SET_ATTR_DESC(ZB_ZCL_ATTR_METERING_SUMMATION_FORMATTING_ID, &format) \
+	ZB_ZCL_SET_ATTR_DESC(ZB_ZCL_ATTR_METERING_METERING_DEVICE_TYPE_ID, &device_type) \
+	ZB_ZCL_FINISH_DECLARE_ATTRIB_LIST
+
+METER_ATTRS(cold_attrs, COLD);
+METER_ATTRS(hot_attrs, HOT);
+
+static uint32_t last[METER_COUNT] = {UINT32_MAX, UINT32_MAX};
+static uint32_t last_total = UINT32_MAX;
+static uint16_t battery_centivolts = UINT16_MAX;
+static uint32_t calibration_ids[METER_COUNT], pulse_counts[METER_COUNT];
+enum { LAST_LITRES, REVISION, PULSES };
+#define WATER_ATTRS(name, channel) \
+	ZB_ZCL_START_DECLARE_ATTRIB_LIST(name) \
+	ATTR(LAST_LITRES, ZB_ZCL_ATTR_TYPE_U32, REPORT, &last[channel]), \
+	ATTR(REVISION, ZB_ZCL_ATTR_TYPE_U32, READ, &calibration_ids[channel]), \
+	ATTR(PULSES, ZB_ZCL_ATTR_TYPE_U32, REPORT, &pulse_counts[channel]), \
+	ZB_ZCL_FINISH_DECLARE_ATTRIB_LIST
+
+WATER_ATTRS(cold_water_attrs, COLD);
+WATER_ATTRS(hot_water_attrs, HOT);
+enum { LAST_TOTAL, BATTERY_CENTIVOLTS, SESSION_MINUTES_ATTR = 3, CYCLE_LITRES_ATTR, COLD_PERCENT_ATTR, HOT_PERCENT_ATTR, SESSION_SECONDS_ATTR };
+static uint32_t session_seconds;
+static uint16_t cycle_litres, session_minutes, closed_percent[METER_COUNT];
+ZB_ZCL_START_DECLARE_ATTRIB_LIST(device_attrs)
+	ATTR(LAST_TOTAL, ZB_ZCL_ATTR_TYPE_U32, REPORT, &last_total),
+	ATTR(BATTERY_CENTIVOLTS, ZB_ZCL_ATTR_TYPE_U16, REPORT, &battery_centivolts),
+	ATTR(CYCLE_LITRES_ATTR, ZB_ZCL_ATTR_TYPE_U16, READ, &cycle_litres),
+	ATTR(COLD_PERCENT_ATTR, ZB_ZCL_ATTR_TYPE_U16, READ, &closed_percent[COLD]),
+	ATTR(HOT_PERCENT_ATTR, ZB_ZCL_ATTR_TYPE_U16, READ, &closed_percent[HOT]),
+	ATTR(SESSION_MINUTES_ATTR, ZB_ZCL_ATTR_TYPE_U16, READ, &session_minutes),
+	ATTR(SESSION_SECONDS_ATTR, ZB_ZCL_ATTR_TYPE_U32, READ, &session_seconds),
+ZB_ZCL_FINISH_DECLARE_ATTRIB_LIST;
+
+#define IN_CLUSTER(id, attrs) {id, ARRAY_SIZE(attrs), attrs, SERVER, ZB_ZCL_MANUF_CODE_INVALID, NULL}
+
+static zb_zcl_cluster_desc_t cold_clusters[] = {
+	IN_CLUSTER(ZB_ZCL_CLUSTER_ID_METERING, cold_attrs),
+	IN_CLUSTER(WATER_CLUSTER, cold_water_attrs),
+};
+static zb_zcl_cluster_desc_t hot_clusters[] = {
+	IN_CLUSTER(ZB_ZCL_CLUSTER_ID_METERING, hot_attrs),
+	IN_CLUSTER(WATER_CLUSTER, hot_water_attrs),
+};
+static zb_zcl_cluster_desc_t device_clusters[] = {
+	IN_CLUSTER(ZB_ZCL_CLUSTER_ID_BASIC, basic_attrs),
+	IN_CLUSTER(ZB_ZCL_CLUSTER_ID_POWER_CONFIG, power_attrs),
+	IN_CLUSTER(DEVICE_CLUSTER, device_attrs),
+	{ZB_ZCL_CLUSTER_ID_TIME, 0, NULL, CLIENT, ZB_ZCL_MANUF_CODE_INVALID, NULL},
+};
+
+ZB_DECLARE_SIMPLE_DESC(2, 0);
+#define METER_DESC(ep) {ep, ZB_AF_HA_PROFILE_ID, 0x0053, 0, 0, 2, 0, \
+	{ZB_ZCL_CLUSTER_ID_METERING, WATER_CLUSTER}}
+static ZB_AF_SIMPLE_DESC_TYPE(2, 0) cold_desc = METER_DESC(COLD_EP);
+static ZB_AF_SIMPLE_DESC_TYPE(2, 0) hot_desc = METER_DESC(HOT_EP);
+ZB_DECLARE_SIMPLE_DESC(3, 1);
+static ZB_AF_SIMPLE_DESC_TYPE(3, 1) device_desc = {
+	DEVICE_EP, ZB_AF_HA_PROFILE_ID, ZB_HA_SIMPLE_SENSOR_DEVICE_ID, 0, 0, 3, 1,
+	{ZB_ZCL_CLUSTER_ID_BASIC, ZB_ZCL_CLUSTER_ID_POWER_CONFIG, DEVICE_CLUSTER, ZB_ZCL_CLUSTER_ID_TIME}
+};
+/* Each meter reports its total, metering status, last session and pulse count. */
+#define METER_REPORT_COUNT 4
+ZBOSS_DEVICE_DECLARE_REPORTING_CTX(cold_reports, METER_REPORT_COUNT);
+ZBOSS_DEVICE_DECLARE_REPORTING_CTX(hot_reports, METER_REPORT_COUNT);
+ZBOSS_DEVICE_DECLARE_REPORTING_CTX(device_reports, 3);
+ZB_AF_DECLARE_ENDPOINT_DESC(cold_ep, COLD_EP, ZB_AF_HA_PROFILE_ID, 0, NULL,
+	ARRAY_SIZE(cold_clusters), cold_clusters, (zb_af_simple_desc_1_1_t *)&cold_desc,
+	ARRAY_SIZE(cold_reports), cold_reports, 0, NULL);
+ZB_AF_DECLARE_ENDPOINT_DESC(hot_ep, HOT_EP, ZB_AF_HA_PROFILE_ID, 0, NULL,
+	ARRAY_SIZE(hot_clusters), hot_clusters, (zb_af_simple_desc_1_1_t *)&hot_desc,
+	ARRAY_SIZE(hot_reports), hot_reports, 0, NULL);
+ZB_AF_DECLARE_ENDPOINT_DESC(device_ep, DEVICE_EP, ZB_AF_HA_PROFILE_ID, 0, NULL,
+	ARRAY_SIZE(device_clusters), device_clusters, (zb_af_simple_desc_1_1_t *)&device_desc,
+	ARRAY_SIZE(device_reports), device_reports, 0, NULL);
+ZBOSS_DECLARE_DEVICE_CTX_3_EP(meter_ctx, cold_ep, hot_ep, device_ep);
+
+static atomic_t ready, joined, searching;
+static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(DT_ALIAS(led1), gpios);
+static int64_t join_until, pressed_at;
+static bool pressed;
+static atomic_t reset_armed;
+
+const char *radio_status(void)
+{
+	if (atomic_get(&joined)) {
+		return "joined";
+	}
+	return atomic_get(&searching) ? "pairing" : "offline";
+}
+
+static void publish(zb_cb_param_t unused)
+{
+	int mv = battery_millivolts();
+	uint16_t cv = mv > 0 ? DIV_ROUND_CLOSEST(mv, 10) : UINT16_MAX;
+	uint8_t decivolts = mv > 0 ? (mv + 50) / 100 : 0xff;
+	ZB_ZCL_SET_ATTRIBUTE(DEVICE_EP, DEVICE_CLUSTER, SERVER, BATTERY_CENTIVOLTS,
+			     (uint8_t *)&cv, ZB_FALSE);
+	ZB_ZCL_SET_ATTRIBUTE(DEVICE_EP, ZB_ZCL_CLUSTER_ID_POWER_CONFIG, SERVER, 0x20,
+			     &decivolts, ZB_FALSE);
+
+	struct meter_state s;
+	if (meter_snapshot(&s)) {
+		return;
+	}
+	cycle_litres = s.litres_per_cycle;
+	closed_percent[COLD] = s.closed_percent[COLD];
+	closed_percent[HOT] = s.closed_percent[HOT];
+	session_seconds = s.session_timeout_seconds;
+	session_minutes = DIV_ROUND_UP(session_seconds, 60U);
+	bool completed = s.last[COLD] || s.last[HOT];
+	for (int i = 0; i < METER_COUNT; i++) {
+		uint64_t l = s.dial[i].calibration_id ? meter_litres(&s.dial[i]) : UINT64_MAX;
+		zb_uint48_t value = {.low = (uint32_t)l, .high = (uint16_t)(l >> 32)};
+		if (totals[i].low != value.low || totals[i].high != value.high) {
+			ZB_ZCL_SET_ATTRIBUTE(i + 1, ZB_ZCL_CLUSTER_ID_METERING, SERVER, 0,
+					     (uint8_t *)&value, ZB_FALSE);
+		}
+		calibration_ids[i] = s.dial[i].calibration_id;
+		if (pulse_counts[i] != s.dial[i].pulses) {
+			ZB_ZCL_SET_ATTRIBUTE(i + 1, WATER_CLUSTER, SERVER, PULSES,
+					     (uint8_t *)&s.dial[i].pulses, ZB_FALSE);
+		}
+		uint32_t amount = completed ? s.last[i] : UINT32_MAX;
+		if (last[i] != amount) {
+			ZB_ZCL_SET_ATTRIBUTE(i + 1, WATER_CLUSTER, SERVER, LAST_LITRES, (uint8_t *)&amount, ZB_FALSE);
+		}
+	}
+	uint32_t combined = completed ? s.last[COLD] + s.last[HOT] : UINT32_MAX;
+	if (last_total != combined) {
+		ZB_ZCL_SET_ATTRIBUTE(DEVICE_EP, DEVICE_CLUSTER, SERVER, LAST_TOTAL, (uint8_t *)&combined, ZB_FALSE);
+	}
+}
+
+static void schedule_publish(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(publish_work, schedule_publish);
+
+static void schedule_publish(struct k_work *work)
+{
+	if (zigbee_schedule_callback(publish, 0) != RET_OK) {
+		k_work_reschedule(&publish_work, K_MSEC(100));
+	}
+}
+
+void radio_changed(void)
+{
+	if (atomic_get(&ready)) {
+		k_work_schedule(&publish_work, K_NO_WAIT);
+	}
+}
+
+static void read_time(zb_cb_param_t buf)
+{
+	uint8_t *ptr;
+	zb_uint16_t coordinator = 0;
+	ZB_ZCL_GENERAL_INIT_READ_ATTR_REQ(buf, ptr, ZB_ZCL_DISABLE_DEFAULT_RESPONSE);
+	ZB_ZCL_GENERAL_ADD_ID_READ_ATTR_REQ(ptr, 7);
+	ZB_ZCL_GENERAL_SEND_READ_ATTR_REQ(buf, ptr, coordinator, ZB_APS_ADDR_MODE_16_ENDP_PRESENT,
+					  1, DEVICE_EP, ZB_AF_HA_PROFILE_ID, ZB_ZCL_CLUSTER_ID_TIME, NULL);
+}
+
+static void request_time(zb_cb_param_t unused)
+{
+	if (ZB_JOINED()) {
+		zb_buf_get_out_delayed(read_time);
+		ZB_SCHEDULE_APP_ALARM(request_time, 0, ZB_TIME_ONE_SECOND * 3600U);
+	}
+}
+
+static zb_uint8_t handle_command(zb_cb_param_t buf)
+{
+	zb_zcl_parsed_hdr_t hdr = *ZB_BUF_GET_PARAM(buf, zb_zcl_parsed_hdr_t);
+	if (ZB_ZCL_PARSED_HDR_SHORT_DATA(&hdr).source.addr_type != ZB_ZCL_ADDR_TYPE_SHORT ||
+	    ZB_ZCL_PARSED_HDR_SHORT_DATA(&hdr).source.u.short_addr != 0) {
+		return ZB_FALSE;
+	}
+	uint8_t *p = zb_buf_begin(buf);
+	size_t len = zb_buf_len(buf);
+	uint8_t ep = ZB_ZCL_PARSED_HDR_SHORT_DATA(&hdr).dst_endpoint;
+	if (ep == DEVICE_EP && hdr.cluster_id == ZB_ZCL_CLUSTER_ID_TIME && hdr.is_common_command &&
+	    hdr.cmd_id == ZB_ZCL_CMD_READ_ATTRIB_RESP && hdr.cmd_direction == ZB_ZCL_FRAME_DIRECTION_TO_CLI) {
+		if (len == 8 && sys_get_le16(p) == 7 && p[2] == 0 &&
+		    p[3] == ZB_ZCL_ATTR_TYPE_U32 && sys_get_le32(p + 4) != UINT32_MAX) {
+			clock_sync_local(sys_get_le32(p + 4));
+		}
+		zb_buf_free(buf);
+		return ZB_TRUE;
+	}
+	bool meter_command = (ep == COLD_EP || ep == HOT_EP) && hdr.cluster_id == WATER_CLUSTER;
+	bool device_command = ep == DEVICE_EP && hdr.cluster_id == DEVICE_CLUSTER;
+	if ((!meter_command && !device_command) || hdr.is_common_command ||
+	    hdr.cmd_direction != ZB_ZCL_FRAME_DIRECTION_TO_SRV) {
+		return ZB_FALSE;
+	}
+	zb_zcl_status_t result = ZB_ZCL_STATUS_INVALID_FIELD;
+	if (meter_command && hdr.cmd_id == 0 && len == 8) {
+		int err = meter_calibrate(ep == COLD_EP ? COLD : HOT, sys_get_le32(p), sys_get_le32(p + 4));
+		result = !err ? ZB_ZCL_STATUS_SUCCESS : ZB_ZCL_STATUS_INVALID_VALUE;
+		if (!err) {
+			publish(0);
+		}
+	} else if (device_command && hdr.cmd_id >= 4 && hdr.cmd_id <= 6 && len == 2) {
+		static const enum meter_setting settings[] = {
+			LITRES_PER_CYCLE, COLD_CLOSED_PERCENT, HOT_CLOSED_PERCENT,
+		};
+		int err = meter_set_setting(settings[hdr.cmd_id - 4], sys_get_le16(p));
+		result = err ? ZB_ZCL_STATUS_INVALID_VALUE : ZB_ZCL_STATUS_SUCCESS;
+		if (!err) {
+			publish(0);
+		}
+	} else if (device_command && ((hdr.cmd_id == 7 && len == 4) || (hdr.cmd_id == 3 && len == 2))) {
+		uint32_t seconds = hdr.cmd_id == 7 ? sys_get_le32(p) : 60U * sys_get_le16(p);
+		int err = meter_set_timeout_seconds(seconds);
+		result = err ? ZB_ZCL_STATUS_INVALID_VALUE : ZB_ZCL_STATUS_SUCCESS;
+		if (!err) {
+			publish(0);
+		}
+	} else if (device_command && hdr.cmd_id == 1 && len == 4 && sys_get_le32(p) != UINT32_MAX) {
+		clock_sync_local(sys_get_le32(p));
+		result = ZB_ZCL_STATUS_SUCCESS;
+	}
+	zb_zcl_send_default_handler(buf, &hdr, result);
+	return ZB_TRUE;
+}
+
+static void feedback(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(led_work, feedback);
+
+static void feedback(struct k_work *work)
+{
+	if (atomic_get(&reset_armed)) {
+		gpio_pin_set_dt(&led, 1);
+	} else if (atomic_get(&searching)) {
+		gpio_pin_toggle_dt(&led);
+		k_work_reschedule(&led_work, K_MSEC(300));
+	} else {
+		gpio_pin_set_dt(&led, 0);
+	}
+}
+
+static void arm_reset(struct k_work *work)
+{
+	atomic_set(&reset_armed, 1);
+	k_work_reschedule(&led_work, K_NO_WAIT);
+}
+static K_WORK_DELAYABLE_DEFINE(hold_work, arm_reset);
+
+static void cancel_join(zb_cb_param_t buf)
+{
+	bdb_cancel_joining(buf);
+}
+
+static void end_search(zb_cb_param_t unused)
+{
+	if (atomic_set(&searching, 0)) {
+		zb_buf_get_out_delayed(cancel_join);
+	}
+}
+
+static void steer(zb_cb_param_t unused)
+{
+	if (atomic_get(&searching) && k_uptime_get() < join_until && !ZB_JOINED()) {
+		bdb_start_top_level_commissioning(ZB_BDB_NETWORK_STEERING);
+	}
+}
+
+static void button_action(zb_cb_param_t reset)
+{
+	if (reset) {
+		atomic_clear(&searching);
+		zb_bdb_reset_via_local_action(0);
+	} else if (ZB_JOINED()) {
+		gpio_pin_set_dt(&led, 1);
+		k_work_reschedule(&led_work, K_SECONDS(1));
+		zb_buf_get_out_delayed(read_time);
+		publish(0);
+	} else if (!atomic_get(&searching)) {
+		join_until = k_uptime_get() + 60000;
+		atomic_set(&searching, 1);
+		steer(0);
+		ZB_SCHEDULE_APP_ALARM(end_search, 0, ZB_TIME_ONE_SECOND * 60);
+		k_work_reschedule(&led_work, K_NO_WAIT);
+	}
+	display_request();
+}
+
+void radio_button(bool down)
+{
+	if (!atomic_get(&ready)) {
+		return;
+	}
+	if (down) {
+		pressed_at = k_uptime_get();
+		pressed = true;
+		k_work_reschedule(&hold_work, K_SECONDS(10));
+	} else if (pressed) {
+		pressed = false;
+		k_work_cancel_delayable(&hold_work);
+		atomic_clear(&reset_armed);
+		k_work_reschedule(&led_work, K_NO_WAIT);
+		zigbee_schedule_callback(button_action, k_uptime_get() - pressed_at >= 10000);
+	}
+}
+
+void zboss_signal_handler(zb_cb_param_t buf)
+{
+	zb_zdo_app_signal_hdr_t *header;
+	zb_zdo_app_signal_type_t sig = zb_get_app_signal(buf, &header);
+	zb_ret_t result = ZB_GET_APP_SIGNAL_STATUS(buf);
+	if (sig == ZB_ZDO_SIGNAL_SKIP_STARTUP && zb_bdb_is_factory_new()) {
+		bdb_start_top_level_commissioning(0);
+	} else if (sig == ZB_BDB_SIGNAL_STEERING && result != RET_OK && atomic_get(&searching)) {
+		ZB_SCHEDULE_APP_ALARM(steer, 0, ZB_TIME_ONE_SECOND * 2);
+	} else if (sig != ZB_BDB_SIGNAL_DEVICE_FIRST_START && sig != ZB_BDB_SIGNAL_STEERING_CANCELLED &&
+		   sig != ZB_BDB_SIGNAL_STEERING && sig != ZB_ZDO_SIGNAL_LEAVE) {
+		zigbee_default_signal_handler(buf);
+	}
+	if (sig == ZB_BDB_SIGNAL_DEVICE_FIRST_START || sig == ZB_BDB_SIGNAL_DEVICE_REBOOT) {
+		atomic_set(&ready, 1);
+	}
+	bool connected = ZB_JOINED();
+	if (atomic_set(&joined, connected) != connected) {
+		if (connected) {
+			atomic_clear(&searching);
+			ZB_SCHEDULE_APP_ALARM_CANCEL(end_search, 0);
+			gpio_pin_set_dt(&led, 1);
+			k_work_reschedule(&led_work, K_SECONDS(1));
+			request_time(0);
+		} else {
+			ZB_SCHEDULE_APP_ALARM_CANCEL(request_time, 0);
+		}
+		display_request();
+	}
+	if (atomic_get(&ready) && (sig == ZB_BDB_SIGNAL_DEVICE_FIRST_START ||
+	    sig == ZB_BDB_SIGNAL_DEVICE_REBOOT || sig == ZB_BDB_SIGNAL_STEERING)) {
+		publish(0);
+	}
+	if (buf) {
+		zb_buf_free(buf);
+	}
+}
+
+void radio_start(void)
+{
+	gpio_pin_configure_dt(&led, GPIO_OUTPUT_INACTIVE);
+	ZB_AF_REGISTER_DEVICE_CTX(&meter_ctx);
+	ZB_AF_SET_ENDPOINT_HANDLER(COLD_EP, handle_command);
+	ZB_AF_SET_ENDPOINT_HANDLER(HOT_EP, handle_command);
+	ZB_AF_SET_ENDPOINT_HANDLER(DEVICE_EP, handle_command);
+	zigbee_configure_sleepy_behavior(true);
+	zb_zdo_pim_set_long_poll_interval(1000);
+	zigbee_enable();
+}

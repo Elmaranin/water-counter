@@ -1,19 +1,94 @@
 #include <zephyr/dt-bindings/gpio/gpio.h>
+#include <zephyr/dt-bindings/adc/adc.h>
+#include <zephyr/dt-bindings/battery/battery.h>
+#include <zephyr/dt-bindings/adc/nrf-saadc.h>
+#include <zephyr/dt-bindings/input/input-event-codes.h>
 
 &code_partition {
-	reg = <0x27000 0xbb000>;
+	reg = <0x27000 0xb3000>;
 };
 
 &xiao_spi {
-	cs-gpios = <&xiao_d 0 GPIO_ACTIVE_LOW>;
+	cs-gpios = <&xiao_d 3 GPIO_ACTIVE_LOW>;
+};
+
+&spi2_default {
+	group1 {
+		psels = <NRF_PSEL(SPIM_SCK, 0, 4)>,
+			<NRF_PSEL(SPIM_MOSI, 0, 5)>,
+			<NRF_PSEL_DISCONNECTED(SPIM_MISO)>;
+	};
+};
+
+&spi2_sleep {
+	group1 {
+		psels = <NRF_PSEL(SPIM_SCK, 0, 4)>,
+			<NRF_PSEL(SPIM_MOSI, 0, 5)>,
+			<NRF_PSEL_DISCONNECTED(SPIM_MISO)>;
+	};
+};
+
+&xiao_i2c {
+	status = "disabled";
+};
+
+&uart0 { status = "disabled"; };
+&i2c0 { status = "disabled"; };
+&lsm6ds3tr_c { status = "disabled"; };
+&{/lsm6ds3tr-c-en} { /delete-property/ regulator-boot-on; };
+/* These inputs use GPIO SENSE to wake the CPU when a signal changes. */
+&gpio0 { sense-edge-mask = <((1 << 2) | (1 << 17))>; };
+&gpio1 { sense-edge-mask = <((1 << 12) | (1 << 13) | (1 << 14))>; };
+&timer2 { status = "okay"; };
+
+&adc {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	channel@7 {
+		reg = <7>;
+		zephyr,gain = "ADC_GAIN_1_6";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME(ADC_ACQ_TIME_MICROSECONDS, 40)>;
+		zephyr,input-positive = <NRF_SAADC_AIN7>;
+		zephyr,resolution = <12>;
+	};
 };
 
 / {
+	chosen {
+		ncs,zigbee-timer = &timer2;
+	};
+	zephyr,user {
+		io-channels = <&adc 7>;
+		battery-ocv-microvolt = <BATTERY_OCV_CURVE_LITHIUM_ION_POLYMER_DEFAULT>;
+		battery-enable-gpios = <&gpio0 14 (GPIO_ACTIVE_LOW | GPIO_OPEN_DRAIN)>;
+		charge-status-gpios = <&gpio0 17 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+	};
+	water_meters: water-meters {
+		compatible = "gpio-keys";
+		debounce-interval-ms = <20>;
+
+		network_button: button {
+			gpios = <&xiao_d 7 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+			zephyr,code = <INPUT_BTN_2>;
+		};
+
+		hot_meter: hot {
+			gpios = <&xiao_d 8 GPIO_ACTIVE_LOW>;
+			zephyr,code = <INPUT_BTN_0>;
+		};
+
+		cold_meter: cold {
+			gpios = <&xiao_d 9 GPIO_ACTIVE_LOW>;
+			zephyr,code = <INPUT_BTN_1>;
+		};
+	};
+
 	epaper_bus: epaper-bus {
 		compatible = "zephyr,mipi-dbi-spi";
 		spi-dev = <&xiao_spi>;
-		dc-gpios = <&xiao_d 1 GPIO_ACTIVE_HIGH>;
-		reset-gpios = <&xiao_d 2 GPIO_ACTIVE_LOW>;
+		dc-gpios = <&xiao_d 2 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&xiao_d 1 GPIO_ACTIVE_LOW>;
 		write-only;
 		#address-cells = <1>;
 		#size-cells = <0>;
@@ -25,7 +100,7 @@
 			mipi-mode = "MIPI_DBI_MODE_SPI_4WIRE";
 			width = <122>;
 			height = <250>;
-			busy-gpios = <&xiao_d 3 (GPIO_ACTIVE_HIGH | GPIO_PULL_UP)>;
+			busy-gpios = <&xiao_d 0 (GPIO_ACTIVE_HIGH | GPIO_PULL_UP)>;
 		};
 	};
 };

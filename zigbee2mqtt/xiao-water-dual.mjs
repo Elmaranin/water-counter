@@ -136,6 +136,7 @@ async function readState(device) {
 export default {
     zigbeeModel: ["XIAO-WaterDual"],
     model: "XIAO-WaterDual", vendor: "DIY", description: "Dual water meter with e-paper display",
+    ota: true,
     extend: [deviceAddCustomCluster(water, waterCluster), deviceAddCustomCluster(shared, deviceCluster)],
     endpoint: () => endpoints,
     exposes: [

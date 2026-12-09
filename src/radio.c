@@ -1,9 +1,16 @@
+#include <zephyr/app_version.h>
+#include <zephyr/bindesc.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/byteorder.h>
 #include <zboss_api.h>
 #include <zb_nrf_platform.h>
 #include <zigbee/zigbee_app_utils.h>
+#ifdef CONFIG_ZIGBEE_FOTA
+#include <zephyr/dfu/mcuboot.h>
+#include <zephyr/sys/reboot.h>
+#include <zigbee/zigbee_fota.h>
+#endif
 #include "meter.h"
 
 #define COLD_EP 1
@@ -17,14 +24,31 @@
 #define CLIENT ZB_ZCL_CLUSTER_CLIENT_ROLE
 #define ATTR(id, type, access, ptr) {id, type, access, ZB_ZCL_NON_MANUFACTURER_SPECIFIC, ptr}
 
+#ifdef CONFIG_ZIGBEE_FOTA
+#define FIRMWARE_VERSION CONFIG_MCUBOOT_IMGTOOL_SIGN_VERSION
+#elif APP_TWEAK
+#define FIRMWARE_VERSION APP_VERSION_EXTENDED_STRING
+#else
+#define FIRMWARE_VERSION APP_VERSION_STRING
+#endif
+
+BUILD_ASSERT(sizeof(FIRMWARE_VERSION) - 1 <= 16, "Zigbee Software Build ID supports up to 16 characters");
+static struct {
+	uint8_t length;
+	char text[sizeof(FIRMWARE_VERSION)];
+} software_build_id = {sizeof(FIRMWARE_VERSION) - 1, FIRMWARE_VERSION};
+
 static uint8_t version = ZB_ZCL_VERSION, power = 3;
 static uint8_t manufacturer[] = "\x03" "DIY";
 static uint8_t model[] = "\x0e" "XIAO-WaterDual";
+static uint8_t date_code[1 + 8];
 ZB_ZCL_START_DECLARE_ATTRIB_LIST(basic_attrs)
 	ZB_ZCL_SET_ATTR_DESC(ZB_ZCL_ATTR_BASIC_ZCL_VERSION_ID, &version)
 	ZB_ZCL_SET_ATTR_DESC(ZB_ZCL_ATTR_BASIC_MANUFACTURER_NAME_ID, manufacturer)
 	ZB_ZCL_SET_ATTR_DESC(ZB_ZCL_ATTR_BASIC_MODEL_IDENTIFIER_ID, model)
+	ZB_ZCL_SET_ATTR_DESC(ZB_ZCL_ATTR_BASIC_DATE_CODE_ID, date_code)
 	ZB_ZCL_SET_ATTR_DESC(ZB_ZCL_ATTR_BASIC_POWER_SOURCE_ID, &power)
+	ZB_ZCL_SET_ATTR_DESC(ZB_ZCL_ATTR_BASIC_SW_BUILD_ID, &software_build_id)
 ZB_ZCL_FINISH_DECLARE_ATTRIB_LIST;
 
 static uint8_t battery = 0xff;
@@ -120,7 +144,45 @@ ZB_AF_DECLARE_ENDPOINT_DESC(hot_ep, HOT_EP, ZB_AF_HA_PROFILE_ID, 0, NULL,
 ZB_AF_DECLARE_ENDPOINT_DESC(device_ep, DEVICE_EP, ZB_AF_HA_PROFILE_ID, 0, NULL,
 	ARRAY_SIZE(device_clusters), device_clusters, (zb_af_simple_desc_1_1_t *)&device_desc,
 	ARRAY_SIZE(device_reports), device_reports, 0, NULL);
+#ifdef CONFIG_ZIGBEE_FOTA
+extern zb_af_endpoint_desc_t zigbee_fota_client_ep;
+ZBOSS_DECLARE_DEVICE_CTX_4_EP(meter_ctx, cold_ep, hot_ep, device_ep, zigbee_fota_client_ep);
+
+static void ota_event(const struct zigbee_fota_evt *event)
+{
+	if (event->id == ZIGBEE_FOTA_EVT_FINISHED) {
+		sys_reboot(SYS_REBOOT_COLD);
+	} else if (event->id == ZIGBEE_FOTA_EVT_ERROR) {
+		printk("Zigbee firmware download failed\n");
+	}
+}
+
+static void ota_command(zb_cb_param_t param)
+{
+	zb_bufid_t buf = (zb_bufid_t)param;
+	zb_zcl_device_callback_param_t *cb = ZB_BUF_GET_PARAM(buf, zb_zcl_device_callback_param_t);
+
+	if (cb->device_cb_id == ZB_ZCL_OTA_UPGRADE_VALUE_CB_ID) {
+		zigbee_fota_zcl_cb(buf);
+	} else {
+		cb->status = RET_NOT_IMPLEMENTED;
+	}
+}
+
+static void confirm_meter_image(void)
+{
+	struct meter_state state;
+
+	if (!boot_is_img_confirmed() && meter_snapshot(&state) == 0) {
+		int err = boot_write_img_confirmed();
+		if (err) {
+			printk("Firmware confirmation failed (%d)\n", err);
+		}
+	}
+}
+#else
 ZBOSS_DECLARE_DEVICE_CTX_3_EP(meter_ctx, cold_ep, hot_ep, device_ep);
+#endif
 
 static atomic_t ready, joined, searching;
 static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(DT_ALIAS(led1), gpios);
@@ -354,6 +416,12 @@ void zboss_signal_handler(zb_cb_param_t buf)
 	zb_zdo_app_signal_hdr_t *header;
 	zb_zdo_app_signal_type_t sig = zb_get_app_signal(buf, &header);
 	zb_ret_t result = ZB_GET_APP_SIGNAL_STATUS(buf);
+#ifdef CONFIG_ZIGBEE_FOTA
+	zigbee_fota_signal_handler(buf);
+	if (result == RET_OK && (sig == ZB_BDB_SIGNAL_DEVICE_REBOOT || sig == ZB_BDB_SIGNAL_STEERING)) {
+		confirm_meter_image();
+	}
+#endif
 	if (sig == ZB_ZDO_SIGNAL_SKIP_STARTUP && zb_bdb_is_factory_new()) {
 		bdb_start_top_level_commissioning(0);
 	} else if (sig == ZB_BDB_SIGNAL_STEERING && result != RET_OK && atomic_get(&searching)) {
@@ -389,11 +457,16 @@ void zboss_signal_handler(zb_cb_param_t buf)
 
 void radio_start(void)
 {
+	ZB_ZCL_SET_STRING_VAL(date_code, BINDESC_GET_STR(build_date_string), sizeof(date_code) - 1);
 	gpio_pin_configure_dt(&led, GPIO_OUTPUT_INACTIVE);
 	ZB_AF_REGISTER_DEVICE_CTX(&meter_ctx);
 	ZB_AF_SET_ENDPOINT_HANDLER(COLD_EP, handle_command);
 	ZB_AF_SET_ENDPOINT_HANDLER(HOT_EP, handle_command);
 	ZB_AF_SET_ENDPOINT_HANDLER(DEVICE_EP, handle_command);
+#ifdef CONFIG_ZIGBEE_FOTA
+	zigbee_fota_init(ota_event);
+	ZB_ZCL_REGISTER_DEVICE_CB(ota_command);
+#endif
 	zigbee_configure_sleepy_behavior(true);
 	zb_zdo_pim_set_long_poll_interval(1000);
 	zigbee_enable();

@@ -19,3 +19,5 @@ The display also shows local time and battery status. Starting on battery lets t
 3. **Pair and calibrate.** Install the included Zigbee2MQTT converter, enable joining, and briefly press the pairing button. With water flow stopped, enter both physical dial readings. You can then select the hot and cold sensors as water sources on the Home Assistant Energy dashboard. [Zigbee2MQTT and Home Assistant setup](docs/zigbee2mqtt.md)
 
 For details on how the firmware stores readings, handles reconnects, and updates the display, see the [water meter design](docs/zigbee-water-meter.md).
+
+An optional firmware variant supports signed Zigbee updates after a first installation over USB. [Build and test OTA on a spare XIAO](docs/ota.md).

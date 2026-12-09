@@ -8,13 +8,27 @@ import serial
 from serial.tools import list_ports
 
 
-IMAGE = Path(__file__).resolve().parent / "build-zigbee/epaper_test/zephyr/zephyr.uf2"
+PROJECT = Path(__file__).resolve().parent
 DRIVE = Path("/Volumes/XIAO-SENSE")
 
 
-def flash(port_name=None):
-    if not IMAGE.is_file():
-        raise SystemExit(f"Build the firmware first. Missing {IMAGE}")
+def select_image(usb_only):
+    if usb_only:
+        for app in (PROJECT.name, "epaper_test"):
+            image = PROJECT / "build-zigbee" / app / "zephyr/zephyr.uf2"
+            if image.is_file():
+                return image
+        raise SystemExit("Build the USB-only firmware in build-zigbee first. See docs/development.md.")
+
+    image = PROJECT / "dist/ota/water-counter-install.uf2"
+    if not image.is_file():
+        raise SystemExit("Build an OTA installer with ota/build.py first. See docs/ota.md.")
+    return image
+
+
+def flash(port_name=None, *, usb_only=False):
+    image = select_image(usb_only)
+    print(f"Selected {image.relative_to(PROJECT)}", flush=True)
 
     if not DRIVE.is_mount():
         ports = [p.device for p in list_ports.comports()
@@ -49,11 +63,13 @@ def flash(port_name=None):
     info = DRIVE / "INFO_UF2.TXT"
     if not info.is_file() or "xiao" not in info.read_text().lower():
         raise SystemExit(f"Could not identify the XIAO bootloader at {DRIVE}.")
-    shutil.copyfile(IMAGE, DRIVE / IMAGE.name)
+    shutil.copyfile(image, DRIVE / image.name)
     print("Copied the firmware. The XIAO will reboot.")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Flash the built Zigbee firmware to a XIAO over USB.")
+    parser = argparse.ArgumentParser(description="Flash the current OTA release to a XIAO over USB.")
+    parser.add_argument("--usb-only", action="store_true", help="Install the legacy firmware without Zigbee OTA.")
     parser.add_argument("--port", help="XIAO serial port, for example /dev/tty.usbmodem1101")
-    flash(parser.parse_args().port)
+    args = parser.parse_args()
+    flash(args.port, usb_only=args.usb_only)

@@ -44,6 +44,7 @@ int meter_set_timeout_seconds(uint32_t seconds);
 int meter_set_setting(enum meter_setting setting, uint16_t value);
 int meter_calibrate(enum meter_channel channel, uint32_t litres, uint32_t request_id);
 void display_request(void);
+void schedule_display_error_led_off(void);
 void radio_start(void);
 void radio_changed(void);
 void radio_button(bool pressed);

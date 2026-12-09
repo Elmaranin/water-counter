@@ -10,25 +10,30 @@ west build --sysbuild -b xiao_ble/nrf52840/sense -d build-zigbee .
 
 ## Install over USB
 
-On the XIAO Sense with the factory S140 v7 UF2 layout, double-tap reset. Copy `build-zigbee/epaper_test/zephyr/zephyr.uf2` to the mounted drive. This replaces the running application. The image starts at 0x27000, and ends before the meter journal at 0xDA000. The journal occupies eight 4 KiB flash pages up to 0xE2000. Zigbee credentials and settings have separate partitions. The development build uses the same UID-derived storage key policy as the sibling Zigbee shell project. Someone with physical access can reproduce this key.
+On macOS, close the serial terminal and run one of these commands from the project root in the nRF Connect SDK terminal. Both commands send `dfu`, wait for the `XIAO-SENSE` drive, and copy the selected UF2 over USB.
+
+| Command | Firmware installed |
+| --- | --- |
+| `python3 flash.py` | MCUboot and the current signed OTA firmware from `dist/ota/water-counter-install.uf2`. [Build an OTA release](ota.md) |
+| `python3 flash.py --usb-only` | The USB-only firmware from the `build-zigbee` build above. This replaces MCUboot and removes Zigbee update support. |
+
+If the board started on battery power, press reset once with USB connected to enable its console. You can add `--port /dev/tty.usbmodem1101` to either command, substituting your port name.
+
+For a manual install, double-tap reset and copy the desired UF2 to the mounted drive. Use the release’s `water-counter-install.uf2` for OTA support. The USB-only build produces `build-zigbee/<project-directory-name>/zephyr/zephyr.uf2`. Both installers start at 0x27000 and end before the meter journal at 0xDA000. The journal occupies eight 4 KiB flash pages up to 0xE2000. Zigbee credentials and settings have separate partitions. The development build uses the same UID-derived storage key policy as the sibling Zigbee shell project. Someone with physical access can reproduce this key.
 
 After this first install, you can start the next update over USB. Open the XIAO's USB serial port in a serial terminal. On macOS, use `python3 -m serial.tools.list_ports -v` in the SDK terminal to find the port named `CDC ACM serial backend`. Open it with `screen /dev/cu.usbmodem1101 115200`, substituting your port name. Type `dfu` and press Enter. The XIAO restarts and the UF2 drive appears. Copy the new UF2 file to that drive.
-
-To automate these steps on macOS, close the serial terminal and run `python3 flash.py` from the project root in the nRF Connect SDK terminal. The script sends `dfu`, waits for the bootloader, and copies the existing Zigbee build. If the board started on battery power, press reset once with USB connected to enable its console.
-
-To select a port explicitly, run `python3 flash.py --port /dev/tty.usbmodem1101` with your XIAO's port name. If VS Code already has the serial console open, you can type `dfu` there. Once the `XIAO-SENSE` drive appears, run `python3 flash.py` to copy the firmware.
 
 ### Identify the USB port after flashing
 
 The bootloader mounts the `XIAO-SENSE` drive. When the application starts, that drive disappears and the USB device named `CDC ACM serial backend` appears. A boot with USB power starts debug mode, keeps the CPU awake, and enables this serial port. Run `power` to check the boot mode, USB power, and CPU sleep setting. Use `meters`, `display preview`, and `dfu` on the same port. A USB charger also selects debug mode. A computer and data cable are needed for the console.
 
-If the USB serial port disappears after an update, double-tap the onboard reset button. If `XIAO-SENSE` mounts, the USB connection and bootloader are working. Flash the application UF2 from the current `build-zigbee` directory and check for the serial device again.
+If the USB serial port disappears after an update, double-tap the onboard reset button. If `XIAO-SENSE` mounts, the USB connection and bootloader are working. Copy the UF2 for the firmware you want and check for the serial device again.
 
 ## Check the display
 
 Allow about 15–20 seconds for a full refresh. The header shows the date, time, and battery. The large figures show session litres, cold in black and hot in red. The footer shows the two lifetime dial readings in m³ to three decimal places. Run `meters` to compare them with the stored readings. An uncalibrated dial shows `set reading`. [Display layout](zigbee-water-meter.md#display-time-and-battery)
 
-The USB console reports `E-paper refresh complete` when the panel finishes. A steady red user LED indicates a refresh error. Check 3V3, ground, and the six signal connections, especially BUSY.
+The USB console reports `E-paper refresh complete` when the panel finishes. A failed refresh lights the red user LED. On battery power, the LED turns off after five seconds. Another failed refresh can light it again. With USB power, the LED stays on until a refresh succeeds or you unplug USB and the five-second timeout expires. Check 3V3, ground, and the six signal connections, especially BUSY.
 
 ### Preview the layout over USB
 

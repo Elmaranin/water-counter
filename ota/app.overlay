@@ -1,0 +1,7 @@
+#include "flash.overlay"
+
+/ {
+	chosen {
+		zephyr,code-partition = &slot0_partition;
+	};
+};

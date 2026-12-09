@@ -114,6 +114,9 @@ static K_WORK_DEFINE(console_work, update_console);
 
 static void usb_event(struct usbd_context *ctx, const struct usbd_msg *msg)
 {
+	if (msg->type == USBD_MSG_VBUS_REMOVED) {
+		schedule_display_error_led_off();
+	}
 	if (msg->type == USBD_MSG_VBUS_READY || msg->type == USBD_MSG_VBUS_REMOVED) {
 		k_work_submit(&console_work);
 		display_request();

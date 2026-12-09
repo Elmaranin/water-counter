@@ -25,6 +25,7 @@ static const struct mipi_dbi_config spi =
 	MIPI_DBI_CONFIG_DT(PANEL, SPI_OP_MODE_MASTER | SPI_WORD_SET(8), 0);
 static const struct gpio_dt_spec busy = GPIO_DT_SPEC_GET(PANEL, busy_gpios);
 static const struct gpio_dt_spec error_led = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
+
 static struct gpio_callback busy_callback;
 static K_SEM_DEFINE(busy_changed, 0, 1);
 static screen_plane plane;
@@ -47,6 +48,20 @@ static const struct panel_command setup[] = {
 	{0x18, 1, {0x80}},                     /* Internal temperature sensor */
 	{0x21, 2, {0x80, 0x80}},               /* Black and red plane polarity */
 };
+
+static void clear_battery_error_led(struct k_work *work)
+{
+	if (!power_usb_present() && gpio_is_ready_dt(&error_led)) {
+		gpio_pin_set_dt(&error_led, 0);
+	}
+}
+
+static K_WORK_DELAYABLE_DEFINE(error_led_off_work, clear_battery_error_led);
+
+void schedule_display_error_led_off(void)
+{
+	k_work_reschedule(&error_led_off_work, K_SECONDS(5));
+}
 
 static int write_reg(uint8_t reg, const uint8_t *data, size_t size)
 {
@@ -309,6 +324,9 @@ int main(void)
 		next_frame = MAX(started + FRAME_INTERVAL_MS, k_uptime_get() + FRAME_VISIBLE_MS);
 		if (gpio_is_ready_dt(&error_led)) {
 			gpio_pin_configure_dt(&error_led, err ? GPIO_OUTPUT_ACTIVE : GPIO_OUTPUT_INACTIVE);
+			if (err && !power_usb_present()) {
+				schedule_display_error_led_off();
+			}
 		}
 		if (err) {
 			printk("E-paper refresh failed (%d)\n", err);

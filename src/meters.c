@@ -1,12 +1,12 @@
 #include <errno.h>
 #include <string.h>
-#include <pm_config.h>
 #include <zephyr/drivers/flash.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/kvss/nvs.h>
 #include <zephyr/input/input.h>
 #include <zephyr/kernel.h>
 #include <zephyr/shell/shell.h>
+#include <zephyr/storage/flash_map.h>
 #include <zephyr/sys/crc.h>
 #include <zephyr/sys/printk.h>
 #include "meter.h"
@@ -19,10 +19,10 @@
 #define RECORD_ID 1
 
 static struct nvs_fs journal = {
-	.flash_device = DEVICE_DT_GET(DT_CHOSEN(zephyr_flash_controller)),
-	.offset = PM_METER_JOURNAL_ADDRESS,
+	.flash_device = PARTITION_DEVICE(meter_journal),
+	.offset = PARTITION_OFFSET(meter_journal),
 	.sector_size = 4096,
-	.sector_count = PM_METER_JOURNAL_SIZE / 4096,
+	.sector_count = PARTITION_SIZE(meter_journal) / 4096,
 };
 static K_MUTEX_DEFINE(lock);
 static struct meter_state state;

@@ -1,0 +1,49 @@
+/delete-node/ &code_partition;
+/delete-node/ &boot_partition;
+
+&flash0 {
+	partitions {
+		boot_partition: partition@27000 {
+			label = "mcuboot";
+			reg = <0x27000 0x10000>;
+		};
+		slot0_partition: partition@37000 {
+			label = "image-0";
+			reg = <0x37000 0xa3000>;
+		};
+		meter_journal: partition@da000 {
+			label = "meter-journal";
+			reg = <0xda000 0x8000>;
+		};
+		hw_unique_key_partition: partition@e2000 {
+			label = "hw-unique-key";
+			reg = <0xe2000 0x1000>;
+		};
+		zboss_nvram: partition@e3000 {
+			label = "zboss-nvram";
+			reg = <0xe3000 0x8000>;
+		};
+		zboss_product_config: partition@eb000 {
+			label = "zboss-product-config";
+			reg = <0xeb000 0x1000>;
+		};
+		uf2_partition: partition@f4000 {
+			label = "UF2";
+			read-only;
+			reg = <0xf4000 0xc000>;
+		};
+	};
+};
+
+&p25q16h {
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		slot1_partition: partition@0 {
+			label = "image-1";
+			reg = <0x0 0xa2000>;
+		};
+	};
+};

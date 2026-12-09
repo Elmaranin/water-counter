@@ -13,6 +13,14 @@ To upgrade an already paired meter to 0.01 V precision, flash the new firmware f
 
 The **Last session pulses** fields for cold and hot and **Last session pulses total** show litres from completed cycles. Their MQTT properties are `last_cold`, `last_hot` and `last_total`. To inspect intermediate session estimates, open the USB console after a USB debug boot. [Example cycle trace](development.md#check-the-meter-inputs)
 
+## Installed firmware version
+
+Starting with 1.0.3, both firmware builds report their version in the Basic cluster on endpoint 3. Open the meter’s device details in Zigbee2MQTT to see its firmware version. After a USB flash, use **Re-interview** if the version is missing or stale. You can also read `genBasic.swBuildId` on endpoint 3 in the **Dev console**. Zigbee2MQTT publishes the interview result as `software_build_id` in `zigbee2mqtt/bridge/devices`. [Zigbee2MQTT device metadata](https://www.zigbee2mqtt.io/guide/usage/mqtt_topics_and_messages.html#zigbee2mqtt-bridge-devices)
+
+The USB-only build uses the project’s [VERSION file](../VERSION). An OTA build reports the version passed to `ota/build.py`, which also signs the image with that version.
+
+Starting with 1.0.4, the line below **Firmware ID** shows the UTC build date as `YYYYMMDD`. You can read it directly as `genBasic.dateCode` on endpoint 3. **Firmware version** shows the installed numeric OTA file version after an OTA check. Use **Check for updates** to see whether Zigbee2MQTT can offer a newer image. [Zigbee2MQTT OTA checks](https://www.zigbee2mqtt.io/guide/usage/ota_updates.html#manual-checking)
+
 ## Meter settings
 
 Open **Exposes** to change the meter settings. The XIAO saves them in flash.

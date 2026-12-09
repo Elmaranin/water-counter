@@ -1,8 +1,21 @@
-# XIAO Sense water meter prototype
+# Zigbee hot and cold water counter
 
-This XIAO nRF52840 Sense firmware reports each complete hot or cold meter cycle over Zigbee after calibration. Each cycle represents 10 L by default. On a USB debug boot, the serial console automatically shows each contact change and the estimated session litres. Its e-paper display shows lifetime readings, current or completed session volumes, local date and time, and battery status.
+This project connects two mechanical water meters to Home Assistant. A Seeed Studio XIAO nRF52840 Sense counts pulses from each meter’s reed switch, shows water use on an e-paper display, and sends separate hot and cold readings through Zigbee2MQTT. The board keeps counting when the Zigbee coordinator is offline and saves its readings in flash so they survive a restart.
 
-- [Set up Zigbee2MQTT and Home Assistant](docs/zigbee2mqtt.md)
-- [Display wiring and water meter connections](docs/wiring.md)
-- [Build, flash, and check the display](docs/development.md)
-- [Water meter design](docs/zigbee-water-meter.md)
+![E-paper display showing a current session of 20 L cold and 10 L hot, with both dial readings below](docs/display-preview.png)
+
+## What the readings mean
+
+**Dial readings** track the totals on the physical meters in cubic metres. During setup, enter the current reading for each dial. With the default setting of 10 L per complete switch cycle, three cold cycles advance a calibrated cold reading from 123.456 m³ to 123.486 m³. You can change the litres per cycle to match your meters.
+
+**Session readings** show how much hot and cold water you used in one period of activity. A change at either switch starts the session, and two minutes of inactivity ends it by default. The display estimates litres as each switch opens and closes. Zigbee reports litres from completed cycles, with separate hot, cold, and combined values for the last session.
+
+The display also shows local time and battery status. Starting on battery lets the processor sleep between events. Starting on USB enables a serial console that prints each contact change and the estimated session volumes, so you can test the inputs at the bench.
+
+## Build and connect a counter
+
+1. **Wire the hardware.** The prototype uses a XIAO nRF52840 Sense, a WeAct GDEY0213Z98 e-paper panel, and two meters with dry reed contacts. Connect hot to D8 and cold to D9, each with a 100 kΩ pull-up to 3V3. A momentary button on D7 controls Zigbee pairing. [Wiring guide and pin assignments](docs/wiring.md)
+2. **Build and flash the firmware.** The project uses nRF Connect SDK v3.4.2 and the Zigbee add-on. The build guide includes the pinned add-on revision, USB flashing instructions, and a jumper test you can run before connecting the meters. [Build, flash, and test](docs/development.md)
+3. **Pair and calibrate.** Install the included Zigbee2MQTT converter, enable joining, and briefly press the pairing button. With water flow stopped, enter both physical dial readings. You can then select the hot and cold sensors as water sources on the Home Assistant Energy dashboard. [Zigbee2MQTT and Home Assistant setup](docs/zigbee2mqtt.md)
+
+For details on how the firmware stores readings, handles reconnects, and updates the display, see the [water meter design](docs/zigbee-water-meter.md).

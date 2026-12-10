@@ -16,6 +16,7 @@
 #define DEFAULT_LITRES_PER_CYCLE 10
 #define DEFAULT_CLOSED_PERCENT 40
 #define DEFAULT_TIMEOUT_SECONDS 120
+#define MAX_TIMEOUT_SECONDS 600U
 #define RECORD_ID 1
 
 static struct nvs_fs journal = {
@@ -163,7 +164,9 @@ static int meter_init(void)
 		state.dial[COLD].pulses = state.dial[HOT].pulses = 0;
 		memcpy(state.active, record.v2.active, sizeof(state.active));
 		memcpy(state.last, record.v2.last, sizeof(state.last));
-		state.session_timeout_seconds = 60U * record.v2.session_timeout_minutes;
+		if (record.v2.session_timeout_minutes) {
+			state.session_timeout_seconds = 60U * record.v2.session_timeout_minutes;
+		}
 		needs_save = true;
 	} else if (len == sizeof(record.v3) && record.v3.version == 3 &&
 		   record.v3.checksum == crc32_ieee((const uint8_t *)&record.v3, offsetof(struct meter_state_v3, checksum)) &&
@@ -186,6 +189,10 @@ static int meter_init(void)
 		}
 		state.session_active = state.active[COLD] || state.active[HOT];
 		state.has_last_session = state.last[COLD] || state.last[HOT];
+	}
+	if (state.session_timeout_seconds > MAX_TIMEOUT_SECONDS) {
+		state.session_timeout_seconds = MAX_TIMEOUT_SECONDS;
+		needs_save = true;
 	}
 	for (int i = 0; i < METER_COUNT; i++) {
 		struct meter_cycle *cycle = &state.cycle[i];
@@ -295,7 +302,7 @@ int meter_set_setting(enum meter_setting setting, uint16_t value)
 
 int meter_set_timeout_seconds(uint32_t seconds)
 {
-	if (!seconds || seconds > 60U * UINT16_MAX) {
+	if (!seconds || seconds > MAX_TIMEOUT_SECONDS) {
 		return -EINVAL;
 	}
 	k_mutex_lock(&lock, K_FOREVER);

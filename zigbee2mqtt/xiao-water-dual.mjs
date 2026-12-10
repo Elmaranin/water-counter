@@ -25,7 +25,7 @@ const settings = [
     {key: "litres_per_cycle", attribute: "litresPerCycle", command: "setLitresPerCycle", unit: "L", maximum: 65535,
         description: "Litres per complete closed–open–closed cycle on either meter"},
     ...meters.map(name => ({
-        key: `closed_cycle_${name}`, attribute: `${name}ClosedPercent`,
+        key: `closed_cycle_${name}`, endpoint: name, converterKey: "closed_cycle", attribute: `${name}ClosedPercent`,
         command: name === "cold" ? "setColdClosedPercent" : "setHotClosedPercent",
         unit: "%", minimum: 0, maximum: 100,
         description: `Percentage of the ${name} cycle volume delivered while its contact is closed. Used for session estimates on the display.`,
@@ -155,8 +155,8 @@ export default {
         e.numeric("battery_voltage", access.STATE_GET).withUnit("V").withValueStep(0.01),
     ],
     fromZigbee: fromZigbee.map(refreshDiscoveryOnFirstMessage),
-    toZigbee: [...settings.map(({key, attribute, command, minimum = 1, maximum}) => ({
-        key: [key],
+    toZigbee: [...settings.map(({key, endpoint, converterKey = key, attribute, command, minimum = 1, maximum}) => ({
+        key: [converterKey], endpoints: endpoint ? [endpoint] : undefined,
         convertGet: async (_ep, _key, meta) => meta.device.getEndpoint(endpoints.device).read(shared, [attribute]),
         convertSet: async (_ep, _key, value, meta) => {
             if (!Number.isInteger(value) || value < minimum || value > maximum) {
@@ -165,7 +165,7 @@ export default {
             const ep = meta.device.getEndpoint(endpoints.device);
             await ep.command(shared, command, {value}, {disableDefaultResponse: false});
             const response = await ep.read(shared, [attribute]);
-            return {state: {[key]: response[attribute]}};
+            return {state: {[converterKey]: response[attribute]}};
         },
     })), {
         key: ["water_consumed"], endpoints: meters,

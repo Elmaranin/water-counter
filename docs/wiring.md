@@ -54,6 +54,8 @@ The D7 pull-up stays enabled in System ON idle. Pressing the button grounds D7, 
 | Short press while paired | Lights the green LED briefly, requests the time, and refreshes the display. |
 | Hold for 10 seconds, then release | The green LED turns steady at 10 seconds. Releasing the button clears Zigbee network settings and preserves meter readings and calibration. |
 
+Starting with firmware 1.0.6, a paired meter automatically retries its saved network if it loses contact or starts while the network is down. The first retry is after five seconds. The delay doubles after each attempt up to five minutes. Leave permit-join closed during recovery. A new meter or one whose network settings you cleared waits for a short button press to pair.
+
 ## Battery sensing
 
 For battery power, use a protected, rechargeable single-cell LiPo rated 3.7 V nominal and 4.2 V fully charged. With power disconnected, wire a battery connector to the underside battery pads. Match positive and negative to the markings on your XIAO Sense before plugging in the cell. The display stays connected to the regulated 3V3 output. [Seeed board pinout](https://wiki.seeedstudio.com/XIAO_BLE/#hardware-overview)

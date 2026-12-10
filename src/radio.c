@@ -185,6 +185,8 @@ ZBOSS_DECLARE_DEVICE_CTX_3_EP(meter_ctx, cold_ep, hot_ep, device_ep);
 #endif
 
 static atomic_t ready, joined, searching;
+static bool saved_network;
+static unsigned int rejoin_delay_s;
 static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(DT_ALIAS(led1), gpios);
 static int64_t join_until, pressed_at;
 static bool pressed;
@@ -356,19 +358,56 @@ static K_WORK_DELAYABLE_DEFINE(hold_work, arm_reset);
 
 static void cancel_join(zb_cb_param_t buf)
 {
-	bdb_cancel_joining(buf);
+	if (atomic_get(&searching) || atomic_get(&joined)) {
+		zb_buf_free(buf);
+	} else {
+		bdb_cancel_joining(buf);
+	}
+}
+
+static void rejoin(zb_cb_param_t unused);
+
+static void schedule_rejoin(unsigned int delay_s)
+{
+	if (ZB_SCHEDULE_APP_ALARM(rejoin, 0, ZB_TIME_ONE_SECOND * delay_s) == RET_OK) {
+		rejoin_delay_s = delay_s;
+	}
+}
+
+static void update_rejoin(void)
+{
+	if (saved_network && !atomic_get(&joined) && !atomic_get(&searching) && !zb_bdb_is_factory_new()) {
+		if (!rejoin_delay_s) {
+			schedule_rejoin(5);
+		}
+	} else if (rejoin_delay_s) {
+		ZB_SCHEDULE_APP_ALARM_CANCEL(rejoin, 0);
+		rejoin_delay_s = 0;
+	}
+}
+
+static void rejoin(zb_cb_param_t unused)
+{
+	unsigned int delay_s = rejoin_delay_s;
+	rejoin_delay_s = 0;
+	if (delay_s && saved_network && !zb_bdb_is_factory_new()) {
+		/* ZBOSS can still be busy with its own attempt when this alarm fires. */
+		bdb_start_top_level_commissioning(ZB_BDB_NETWORK_STEERING);
+		schedule_rejoin(MIN(delay_s * 2, 300U));
+	}
 }
 
 static void end_search(zb_cb_param_t unused)
 {
 	if (atomic_set(&searching, 0)) {
 		zb_buf_get_out_delayed(cancel_join);
+		update_rejoin();
 	}
 }
 
 static void steer(zb_cb_param_t unused)
 {
-	if (atomic_get(&searching) && k_uptime_get() < join_until && !ZB_JOINED()) {
+	if (atomic_get(&searching) && k_uptime_get() < join_until && !atomic_get(&joined)) {
 		bdb_start_top_level_commissioning(ZB_BDB_NETWORK_STEERING);
 	}
 }
@@ -376,9 +415,13 @@ static void steer(zb_cb_param_t unused)
 static void button_action(zb_cb_param_t reset)
 {
 	if (reset) {
+		saved_network = false;
 		atomic_clear(&searching);
+		ZB_SCHEDULE_APP_ALARM_CANCEL(steer, 0);
+		ZB_SCHEDULE_APP_ALARM_CANCEL(end_search, 0);
+		update_rejoin();
 		zb_bdb_reset_via_local_action(0);
-	} else if (ZB_JOINED()) {
+	} else if (atomic_get(&joined)) {
 		gpio_pin_set_dt(&led, 1);
 		k_work_reschedule(&led_work, K_SECONDS(1));
 		zb_buf_get_out_delayed(read_time);
@@ -386,6 +429,7 @@ static void button_action(zb_cb_param_t reset)
 	} else if (!atomic_get(&searching)) {
 		join_until = k_uptime_get() + 60000;
 		atomic_set(&searching, 1);
+		update_rejoin();
 		steer(0);
 		ZB_SCHEDULE_APP_ALARM(end_search, 0, ZB_TIME_ONE_SECOND * 60);
 		k_work_reschedule(&led_work, K_NO_WAIT);
@@ -422,20 +466,37 @@ void zboss_signal_handler(zb_cb_param_t buf)
 		confirm_meter_image();
 	}
 #endif
-	if (sig == ZB_ZDO_SIGNAL_SKIP_STARTUP && zb_bdb_is_factory_new()) {
-		bdb_start_top_level_commissioning(0);
-	} else if (sig == ZB_BDB_SIGNAL_STEERING && result != RET_OK && atomic_get(&searching)) {
+	bool join_result = sig == ZB_BDB_SIGNAL_DEVICE_FIRST_START || sig == ZB_BDB_SIGNAL_DEVICE_REBOOT ||
+			   sig == ZB_BDB_SIGNAL_STEERING || sig == ZB_BDB_SIGNAL_TC_REJOIN_DONE;
+	if (sig == ZB_ZDO_SIGNAL_SKIP_STARTUP) {
+		if (zb_bdb_is_factory_new()) {
+			/* D7 starts commissioning on a new meter. */
+			atomic_set(&ready, 1);
+		} else {
+			saved_network = true;
+			zigbee_default_signal_handler(buf);
+		}
+	} else if (join_result && result != RET_OK && atomic_get(&searching)) {
+		ZB_SCHEDULE_APP_ALARM_CANCEL(steer, 0);
 		ZB_SCHEDULE_APP_ALARM(steer, 0, ZB_TIME_ONE_SECOND * 2);
-	} else if (sig != ZB_BDB_SIGNAL_DEVICE_FIRST_START && sig != ZB_BDB_SIGNAL_STEERING_CANCELLED &&
-		   sig != ZB_BDB_SIGNAL_STEERING && sig != ZB_ZDO_SIGNAL_LEAVE) {
+	} else if (sig == ZB_ZDO_SIGNAL_LEAVE && result == RET_OK) {
+		zb_zdo_signal_leave_params_t *leave = ZB_ZDO_SIGNAL_GET_PARAMS(header, zb_zdo_signal_leave_params_t);
+		if (leave->leave_type == ZB_NWK_LEAVE_TYPE_RESET) {
+			saved_network = false;
+		}
+	} else if (!join_result && sig != ZB_BDB_SIGNAL_STEERING_CANCELLED && sig != ZB_ZDO_SIGNAL_LEAVE) {
 		zigbee_default_signal_handler(buf);
 	}
 	if (sig == ZB_BDB_SIGNAL_DEVICE_FIRST_START || sig == ZB_BDB_SIGNAL_DEVICE_REBOOT) {
 		atomic_set(&ready, 1);
 	}
-	bool connected = ZB_JOINED();
+	bool connected = ZB_JOINED() && (join_result ? result == RET_OK : atomic_get(&joined));
+	if (sig == ZB_NWK_SIGNAL_NO_ACTIVE_LINKS_LEFT || (sig == ZB_ZDO_SIGNAL_LEAVE && result == RET_OK)) {
+		connected = false;
+	}
 	if (atomic_set(&joined, connected) != connected) {
 		if (connected) {
+			saved_network = true;
 			atomic_clear(&searching);
 			ZB_SCHEDULE_APP_ALARM_CANCEL(end_search, 0);
 			gpio_pin_set_dt(&led, 1);
@@ -445,6 +506,9 @@ void zboss_signal_handler(zb_cb_param_t buf)
 			ZB_SCHEDULE_APP_ALARM_CANCEL(request_time, 0);
 		}
 		display_request();
+	}
+	if (atomic_get(&ready)) {
+		update_rejoin();
 	}
 	if (atomic_get(&ready) && (sig == ZB_BDB_SIGNAL_DEVICE_FIRST_START ||
 	    sig == ZB_BDB_SIGNAL_DEVICE_REBOOT || sig == ZB_BDB_SIGNAL_STEERING)) {

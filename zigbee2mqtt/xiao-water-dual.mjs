@@ -150,8 +150,8 @@ export default {
         ...meters.map(name => e.numeric(`${name}_pulses`, access.STATE_GET)
             .withDescription(`Completed cycles since calibration or the firmware upgrade`)),
         ...meters.map(name => e.numeric("last", access.STATE_GET).withEndpoint(name)
-            .withLabel("Last session pulses").withUnit("L")),
-        e.numeric("last_total", access.STATE_GET).withLabel("Last session pulses total").withUnit("L"),
+            .withLabel("Session consumption").withUnit("L")),
+        e.numeric("last_total", access.STATE_GET).withLabel("Total session consumption").withUnit("L"),
         e.numeric("battery_voltage", access.STATE_GET).withUnit("V").withValueStep(0.01),
     ],
     fromZigbee: fromZigbee.map(refreshDiscoveryOnFirstMessage),

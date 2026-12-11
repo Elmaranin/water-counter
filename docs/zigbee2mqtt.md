@@ -8,10 +8,10 @@ To upgrade an already paired meter to 0.01 V precision, flash the new firmware f
 
 1. Enable permit-join in Zigbee2MQTT. Briefly press the external Zigbee button. The green LED blinks during the pairing window and lights briefly on connection. [Button wiring](wiring.md#meter-inputs-and-zigbee-button)
 2. Open the device named `XIAO-WaterDual`. With water flow stopped, enter the physical dial readings using `calibrate_cold` and `calibrate_hot` in m³. For example, enter `123.456` for 123 m³ and 456 L. The equivalent USB command is `meters cold 123.456`.
-3. Check `water_consumed_cold` and `water_consumed_hot` in Home Assistant and select them as water sources on the Energy dashboard. At the default rate, each complete cycle after calibration adds 0.010 m³. The cold and hot pulse counts each start at zero when you set that dial reading. The display tracks current-session usage locally. Zigbee reports session volumes when the session ends.
-4. With the default settings, send one cold pulse and two hot pulses. After two minutes without flow, check for 10 L cold, 20 L hot, and 30 L total in the last session. Check the same readings on the display after its refresh.
+3. Check `water_consumed_cold` and `water_consumed_hot` in Home Assistant and select them as water sources on the Energy dashboard. At the default rate, each complete cycle after calibration adds 0.010 m³. The cold and hot pulse counts each start at zero when you set that dial reading. The display estimates session usage at each contact edge. Starting with firmware 1.0.7, Zigbee updates session volumes on each completed cycle.
+4. With the default settings, complete one cold cycle and check for 10 L cold, 0 L hot, and 10 L total. Complete two hot cycles in the same session. The hot reading should rise to 10 L and then 20 L, and the total to 20 L and then 30 L. After two minutes without flow, the final readings should still be 10 L cold, 20 L hot, and 30 L total.
 
-The **Last session pulses** fields for cold and hot and **Last session pulses total** show litres from completed cycles. Their MQTT properties are `last_cold`, `last_hot` and `last_total`. To inspect intermediate session estimates, open the USB console after a USB debug boot. [Example cycle trace](development.md#check-the-meter-inputs)
+**Session consumption** shows litres from completed cycles for each meter (`last_cold` and `last_hot`). **Total session consumption** shows their sum (`last_total`). To inspect intermediate session estimates, open the USB console after a USB debug boot. [Example cycle trace](development.md#check-the-meter-inputs)
 
 ## Installed firmware version
 
@@ -44,20 +44,20 @@ An endpoint identifies a function on the device. A cluster defines the attribute
 | Endpoint | Cluster | Direction on XIAO | Purpose |
 | --- | --- | --- | --- |
 | 1 (cold), 2 (hot) | Metering, `0x0702` | Server | Reports the absolute dial reading. Each complete cycle adds the configured volume in whole litres. Multiplier 1 and divisor 1000 convert litres to m³. |
-| 1 (cold), 2 (hot) | Water meter, `0xFC10` | Server | Reports the dial's pulse count and last-session litres. Accepts calibration for that dial. |
+| 1 (cold), 2 (hot) | Water meter, `0xFC10` | Server | Reports the dial's pulse count and session litres. Accepts calibration for that dial. |
 | 3 (device) | Basic, `0x0000` | Server | Provides the manufacturer and model for discovery. |
 | 3 (device) | Power Configuration, `0x0001` | Server | Reports battery voltage in tenths of a volt. |
 | 3 (device) | Time, `0x000A` | Client | Reads LocalTime from endpoint 1 on the coordinator after joining and once per hour. |
-| 3 (device) | Water device, `0xFC11` | Server | Reports the combined last-session volume and the battery voltage shown on the display. Accepts clock and meter settings. |
+| 3 (device) | Water device, `0xFC11` | Server | Reports the combined session volume and the battery voltage shown on the display. Accepts clock and meter settings. |
 
 The two water endpoints use the same commands and attributes. For example, sending calibration to endpoint 2 sets the hot dial. Changing that command's destination to endpoint 1 sets the cold dial. The D7 button handles pairing and network reset locally.
 
 | Custom cluster | Attribute 0 | Attribute 1 | Attribute 2 | Attribute 3 |
 | --- | --- | --- | --- | --- |
-| Water meter, `0xFC10` | Last completed session for this dial (L) | Calibration revision | Pulses since calibration | — |
-| Water device, `0xFC11` | Last completed session across both dials (L) | Battery voltage (0.01 V) | Reserved | Legacy timeout (whole minutes, rounded up) |
+| Water meter, `0xFC10` | Session volume for this dial (L) | Calibration revision | Pulses since calibration | — |
+| Water device, `0xFC11` | Session volume across both dials (L) | Battery voltage (0.01 V) | Reserved | Legacy timeout (whole minutes, rounded up) |
 
-The battery voltage attribute is an unsigned 16-bit integer. A value of 386 means 3.86 V, and `0xFFFF` means the sample is unavailable. Device attributes 4, 5 and 6 hold litres per cycle, cold closed percentage and hot closed percentage. These three settings and the legacy timeout use unsigned 16-bit integers. Attribute 7 holds the timeout in seconds as an unsigned 32-bit integer. The other custom attributes use unsigned 32-bit integers. Before the first completed session, each session reading is `0xFFFFFFFF`. Before calibration, the standard 48-bit summation reads all ones. The converter publishes these unavailable readings as unknown.
+The battery voltage attribute is an unsigned 16-bit integer. A value of 386 means 3.86 V, and `0xFFFF` means the sample is unavailable. Device attributes 4, 5 and 6 hold litres per cycle, cold closed percentage and hot closed percentage. These three settings and the legacy timeout use unsigned 16-bit integers. Attribute 7 holds the timeout in seconds as an unsigned 32-bit integer. The other custom attributes use unsigned 32-bit integers. Before the first full cycle, each session reading is `0xFFFFFFFF`. Before calibration, the standard 48-bit summation reads all ones. The converter publishes these unavailable readings as unknown.
 
 ## When battery voltage updates
 

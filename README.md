@@ -8,7 +8,7 @@ This project connects two mechanical water meters to Home Assistant. A Seeed Stu
 
 **Dial readings** track the totals on the physical meters in cubic metres. During setup, enter the current reading for each dial. With the default setting of 10 L per complete switch cycle, three cold cycles advance a calibrated cold reading from 123.456 m³ to 123.486 m³. You can change the litres per cycle to match your meters.
 
-**Session readings** show how much hot and cold water you used in one period of activity. A change at either switch starts the session, and two minutes of inactivity ends it by default. The display estimates litres as each switch opens and closes. Zigbee reports litres from completed cycles, with separate hot, cold, and combined values for the last session.
+**Session readings** show how much hot and cold water you used in one period of activity. A change at either switch starts the session, and two minutes of inactivity ends it by default. The display estimates litres as each switch opens and closes. Zigbee updates the cold, hot, and combined session volumes as each full cycle completes. The final readings stay visible after the session ends.
 
 The display also shows local time and battery status. Starting on battery lets the processor sleep between events. Starting on USB enables a serial console that prints each contact change and the estimated session volumes, so you can test the inputs at the bench.
 

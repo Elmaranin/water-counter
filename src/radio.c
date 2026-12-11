@@ -219,7 +219,8 @@ static void publish(zb_cb_param_t unused)
 	closed_percent[HOT] = s.closed_percent[HOT];
 	session_seconds = s.session_timeout_seconds;
 	session_minutes = DIV_ROUND_UP(session_seconds, 60U);
-	bool completed = s.last[COLD] || s.last[HOT];
+	const uint32_t *session = (s.active[COLD] || s.active[HOT]) ? s.active : s.last;
+	bool has_cycles = session[COLD] || session[HOT];
 	for (int i = 0; i < METER_COUNT; i++) {
 		uint64_t l = s.dial[i].calibration_id ? meter_litres(&s.dial[i]) : UINT64_MAX;
 		zb_uint48_t value = {.low = (uint32_t)l, .high = (uint16_t)(l >> 32)};
@@ -232,12 +233,12 @@ static void publish(zb_cb_param_t unused)
 			ZB_ZCL_SET_ATTRIBUTE(i + 1, WATER_CLUSTER, SERVER, PULSES,
 					     (uint8_t *)&s.dial[i].pulses, ZB_FALSE);
 		}
-		uint32_t amount = completed ? s.last[i] : UINT32_MAX;
+		uint32_t amount = has_cycles ? session[i] : UINT32_MAX;
 		if (last[i] != amount) {
 			ZB_ZCL_SET_ATTRIBUTE(i + 1, WATER_CLUSTER, SERVER, LAST_LITRES, (uint8_t *)&amount, ZB_FALSE);
 		}
 	}
-	uint32_t combined = completed ? s.last[COLD] + s.last[HOT] : UINT32_MAX;
+	uint32_t combined = has_cycles ? session[COLD] + session[HOT] : UINT32_MAX;
 	if (last_total != combined) {
 		ZB_ZCL_SET_ATTRIBUTE(DEVICE_EP, DEVICE_CLUSTER, SERVER, LAST_TOTAL, (uint8_t *)&combined, ZB_FALSE);
 	}

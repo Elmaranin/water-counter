@@ -16,12 +16,12 @@ Use one Zigbee end device with three endpoints. Endpoint 1 represents the cold d
 
 | Event | Device and Home Assistant behavior |
 | --- | --- |
-| A reed opens or closes | Update the local session estimate. On a completed cycle, update the absolute total and pulse count. Configure reporting for a one-pulse change and no intentional minimum delay. |
+| A reed opens or closes | Update the local session estimate. On a completed cycle, update the absolute total, pulse count, and Zigbee session volumes. Configure reporting for a one-pulse change and no intentional minimum delay. |
 | A report is lost or duplicated | A later absolute reading reconciles the total. Home Assistant stores the reported value. A duplicate leaves the total unchanged. |
-| Home Assistant starts or requests a refresh | Read both metering attributes, battery status, and the last completed session. A battery-powered sleepy device answers at its next parent poll. |
+| Home Assistant starts or requests a refresh | Read both metering attributes, battery status, and the latest session volumes. A battery-powered sleepy device answers at its next parent poll. |
 | The radio reconnects | Publish both latest readings and session state. Consumption during the outage appears in the totals. The individual pulse times during that outage will be unavailable in Home Assistant history. |
 
-Expose two Home Assistant water sensors in m³ with stable identities and state class `total_increasing`. Expose the last session's cold, hot, and combined litres as separate readings that may decrease between sessions. Both meter endpoints use the same custom cluster (`0xFC10`) for calibration, pulse count, and last-session litres. Endpoint 3 provides device identity, battery voltage, time synchronization, and combined last-session litres. Verify that both absolute totals are eligible for the Home Assistant water dashboard. [Endpoint and cluster reference](zigbee2mqtt.md#endpoints-and-clusters) · [Home Assistant water dashboard](https://www.home-assistant.io/docs/energy/water/)
+Expose two Home Assistant water sensors in m³ with stable identities and state class `total_increasing`. Expose the cold, hot, and combined session litres as separate readings that may decrease between sessions. Both meter endpoints use the same custom cluster (`0xFC10`) for calibration, pulse count, and last-session litres. Endpoint 3 provides device identity, battery voltage, time synchronization, and combined last-session litres. Verify that both absolute totals are eligible for the Home Assistant water dashboard. [Endpoint and cluster reference](zigbee2mqtt.md#endpoints-and-clusters) · [Home Assistant water dashboard](https://www.home-assistant.io/docs/energy/water/)
 
 For ZHA, use a device quirk if discovery labels the m³ entities as generic volume or does not expose the custom fields. For Zigbee2MQTT, provide a device converter that maps both endpoint reports, handles explicit reads, and exposes the calibration and time commands. In either integration, verify that a read of one meter cannot overwrite the other meter's entity. [ZHA metering sensors](https://github.com/zigpy/zha/blob/dev/zha/application/platforms/sensor/__init__.py) · [Zigbee2MQTT converter guide](https://www.zigbee2mqtt.io/advanced/more/external_converters.html)
 
@@ -29,7 +29,7 @@ For ZHA, use a device quirk if discovery labels the m³ entities as generic volu
 
 A session spans both meters. The first accepted contact edge starts it. Every edge restarts the shared inactivity timer. The display splits each cycle using the closed percentage for that meter. The defaults are 10 L per cycle, 40% closed and two minutes of inactivity. Use a monotonic timer so a time correction from Home Assistant cannot close a session early. If a pulse arrives at or after the deadline, close the old session first and start a new one.
 
-While water is flowing, the display shows the cold and hot litres in the current session. When the inactivity timer expires, the firmware saves both volumes, reports session volumes from completed cycles over Zigbee when available, and requests a final frame. The next pulse starts a new session. At the default rate, two cold pulses and one hot pulse produce 20 L cold and 10 L hot.
+While water is flowing, the display shows the cold and hot litres in the current session. Each completed cycle updates the session volumes over Zigbee. When the inactivity timer expires, the firmware saves the final volumes and requests a display refresh. The next pulse starts a new session. At the default rate, two cold pulses and one hot pulse produce 20 L cold and 10 L hot.
 
 ## Display, time, and battery
 

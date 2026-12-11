@@ -7,6 +7,23 @@ const meters = ["cold", "hot"];
 const water = "diyWaterMeter";
 const shared = "diyWaterDevice";
 const {UINT16, UINT32} = Zcl.DataType;
+const firmwareUpdateTemplate = `
+{% set update = value_json.get('update') if value_json is mapping else none %}
+{
+{% if update is mapping %}
+    {% for field in ['installed_version', 'latest_version'] %}
+        {% set version = update.get(field) %}
+        {% if version is integer and 0 <= version <= 4294967295 %}
+            {% set release = '%d.%d.%d' | format(version // 16777216, version // 65536 % 256, version // 256 % 256) %}
+            {% set build = version % 256 %}
+            "{{ field }}": "{{ release }}{{ '+' ~ build if build else '' }}",
+        {% endif %}
+    {% endfor %}
+    "update_percentage": {{ update.get('progress') | tojson }},
+    "in_progress": {{ (update.get('state') == 'updating') | tojson }}
+{% endif %}
+}`.trim();
+
 const waterCluster = {
     name: water, ID: 0xfc10,
     attributes: {
@@ -137,6 +154,13 @@ export default {
     zigbeeModel: ["XIAO-WaterDual"],
     model: "XIAO-WaterDual", vendor: "DIY", description: "Dual water meter with e-paper display",
     ota: true,
+    meta: {
+        overrideHaDiscoveryPayload(payload) {
+            if (payload.device_class === "firmware" && payload.payload_install) {
+                payload.value_template = firmwareUpdateTemplate;
+            }
+        },
+    },
     extend: [deviceAddCustomCluster(water, waterCluster), deviceAddCustomCluster(shared, deviceCluster)],
     endpoint: () => endpoints,
     exposes: [

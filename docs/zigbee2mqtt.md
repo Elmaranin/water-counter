@@ -19,6 +19,8 @@ Starting with 1.0.3, both firmware builds report their version in the Basic clus
 
 The USB-only build uses the project’s [VERSION file](../VERSION). An OTA build reports the version passed to `ota/build.py`, which also signs the image with that version.
 
+The Home Assistant update card shows **Installed version** and **Latest version** as release numbers. For example, the converter displays OTA versions `16778752` and `16779008` as `1.0.6` and `1.0.7`. A release with a nonzero build number appears as `1.0.7+2`. To apply this format, save the updated external converter in Zigbee2MQTT and refresh **Battery voltage** on the meter’s **Exposes** tab.
+
 Starting with 1.0.4, the line below **Firmware ID** shows the UTC build date as `YYYYMMDD`. You can read it directly as `genBasic.dateCode` on endpoint 3. **Firmware version** shows the installed numeric OTA file version after an OTA check. Use **Check for updates** to see whether Zigbee2MQTT can offer a newer image. [Zigbee2MQTT OTA checks](https://www.zigbee2mqtt.io/guide/usage/ota_updates.html#manual-checking)
 
 ## Meter settings
